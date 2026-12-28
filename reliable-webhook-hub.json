@@ -1,0 +1,1221 @@
+{
+  "id": "webhookhub01",
+  "name": "Reliable webhook hub: retry, recover and replay failed events",
+  "nodes": [
+    {
+      "id": "whh-run-demo",
+      "name": "Run demo",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "whh-settings",
+      "name": "Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s0",
+              "name": "action",
+              "type": "string",
+              "value": "ingest"
+            },
+            {
+              "id": "s1",
+              "name": "demo_batch",
+              "type": "string",
+              "value": "A"
+            },
+            {
+              "id": "s2",
+              "name": "demo_mode",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "s3",
+              "name": "target_url",
+              "type": "string",
+              "value": ""
+            },
+            {
+              "id": "s4",
+              "name": "max_attempts",
+              "type": "number",
+              "value": 4
+            },
+            {
+              "id": "s5",
+              "name": "base_delay_ms",
+              "type": "number",
+              "value": 250
+            },
+            {
+              "id": "s6",
+              "name": "max_delay_ms",
+              "type": "number",
+              "value": 2000
+            },
+            {
+              "id": "s7",
+              "name": "max_retry_after_s",
+              "type": "number",
+              "value": 3
+            },
+            {
+              "id": "s8",
+              "name": "request_timeout_ms",
+              "type": "number",
+              "value": 5000
+            },
+            {
+              "id": "s9",
+              "name": "replay_ids",
+              "type": "array",
+              "value": "[]"
+            },
+            {
+              "id": "s10",
+              "name": "allow_unknown_outcome_replay",
+              "type": "boolean",
+              "value": false
+            },
+            {
+              "id": "s11",
+              "name": "table_prefix",
+              "type": "string",
+              "value": "main"
+            },
+            {
+              "id": "s12",
+              "name": "confirm_reset",
+              "type": "string",
+              "value": ""
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "whh-check-settings",
+      "name": "Check settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        330,
+        400
+      ],
+      "parameters": {
+        "jsCode": "// Checks Settings before any table is created or changed.\nconst S = $('Settings').first().json;\nconst prefix = String(S.table_prefix || '');\nif (!/^[a-z][a-z0-9]{0,20}$/.test(prefix)) throw new Error('Settings: table_prefix must be 1-21 lowercase letters or digits, starting with a letter (no underscores).');\nconst action = String(S.action || '').trim();\nif (action === 'reset_demo') {\n  if (!S.demo_mode) throw new Error('reset_demo only works in demo mode. This workflow never clears live tables.');\n  if (S.confirm_reset !== 'RESET-DEMO') throw new Error('To empty the demo tables, set confirm_reset to RESET-DEMO in Settings, run, then clear it again.');\n}\nconst mode = S.demo_mode ? 'demo' : 'live';\nreturn [{ json: { ok: true, mode, tables: [`whh_${mode}_${prefix}_events`, `whh_${mode}_${prefix}_audit`] } }];"
+      }
+    },
+    {
+      "id": "whh-ensure-events-table",
+      "name": "Ensure events table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "={{ 'whh_' + ($('Settings').first().json.demo_mode ? 'demo' : 'live') + '_' + $('Settings').first().json.table_prefix + '_events' }}",
+        "columns": {
+          "column": [
+            {
+              "name": "event_id",
+              "type": "string"
+            },
+            {
+              "name": "event_type",
+              "type": "string"
+            },
+            {
+              "name": "payload_hash",
+              "type": "string"
+            },
+            {
+              "name": "status",
+              "type": "string"
+            },
+            {
+              "name": "attempts",
+              "type": "number"
+            },
+            {
+              "name": "last_code",
+              "type": "number"
+            },
+            {
+              "name": "last_error",
+              "type": "string"
+            },
+            {
+              "name": "first_seen",
+              "type": "string"
+            },
+            {
+              "name": "updated_at",
+              "type": "string"
+            },
+            {
+              "name": "payload_json",
+              "type": "string"
+            },
+            {
+              "name": "demo_simulate",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "whh-ensure-audit-table",
+      "name": "Ensure audit table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "={{ 'whh_' + ($('Settings').first().json.demo_mode ? 'demo' : 'live') + '_' + $('Settings').first().json.table_prefix + '_audit' }}",
+        "columns": {
+          "column": [
+            {
+              "name": "event_id",
+              "type": "string"
+            },
+            {
+              "name": "run_id",
+              "type": "string"
+            },
+            {
+              "name": "action",
+              "type": "string"
+            },
+            {
+              "name": "attempt",
+              "type": "number"
+            },
+            {
+              "name": "code",
+              "type": "number"
+            },
+            {
+              "name": "outcome",
+              "type": "string"
+            },
+            {
+              "name": "delay_ms",
+              "type": "number"
+            },
+            {
+              "name": "note",
+              "type": "string"
+            },
+            {
+              "name": "at",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "whh-ensure-demo-ledger",
+      "name": "Ensure demo ledger",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        300
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "={{ 'whh_demo_' + $('Settings').first().json.table_prefix + '_ledger' }}",
+        "columns": {
+          "column": [
+            {
+              "name": "processed_key",
+              "type": "string"
+            },
+            {
+              "name": "processed_at",
+              "type": "string"
+            },
+            {
+              "name": "count",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "whh-load-event-state",
+      "name": "Load event state",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_' + ($('Settings').first().json.demo_mode ? 'demo' : 'live') + '_' + $('Settings').first().json.table_prefix + '_events' }}"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "whh-load-demo-ledger",
+      "name": "Load demo ledger",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        300
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_demo_' + $('Settings').first().json.table_prefix + '_ledger' }}"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "whh-pick-action",
+      "name": "Pick action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Picks what this run does, based on Settings.action (already checked in Check settings).\nreturn [{ json: { action: String($('Settings').first().json.action || '').trim() } }];"
+      }
+    },
+    {
+      "id": "whh-route-by-action",
+      "name": "Route by action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1760,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-ingest",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "ingest",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ingest"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-replay",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "replay",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "replay"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-status",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "status",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "status"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "r-reset_demo",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "reset_demo",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reset_demo"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Unknown"
+        }
+      }
+    },
+    {
+      "id": "whh-incoming-events-(fictional)",
+      "name": "Incoming events (fictional)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Fictional webhook events for the demo. \"_simulate\" tells the built-in demo receiver how to respond.\n// The authorization values are fake and are redacted before anything is stored.\nconst batch = String($('Settings').first().json.demo_batch || 'A').toUpperCase();\nconst hdr = (id) => ({ authorization: 'Bearer demo-not-a-real-token', 'x-request-id': 'req-' + id, 'content-type': 'application/json' });\nconst A = [\n  { id: 'evt-1001', type: 'order.created', payload: { order_id: 'ORD-501', total: 42.5, currency: 'EUR', email: 'anna@example.com' }, _simulate: 'ok' },\n  { id: 'evt-1002', type: 'order.paid', payload: { order_id: 'ORD-501', amount: 42.5 }, _simulate: '429_then_ok' },\n  { id: 'evt-1003', type: 'invoice.sent', payload: { invoice_id: 'INV-77', order_id: 'ORD-501' }, _simulate: '503_then_ok' },\n  { id: 'evt-1004', type: 'customer.updated', payload: { customer_id: '', email: 'ben@example.com' }, _simulate: 'permanent_400' },\n  { id: 'evt-1005', type: 'shipment.created', payload: { shipment_id: 'SHP-9', carrier: 'demo-post' }, _simulate: 'down_until_replay' },\n  { id: 'evt-1006', type: 'order.refunded', payload: { order_id: 'ORD-498', amount: 19.99 }, _simulate: 'timeout_after_commit' },\n  { id: 'evt-1001', type: 'order.created', payload: { order_id: 'ORD-501', total: 42.5, currency: 'EUR', email: 'anna@example.com' }, _simulate: 'ok' },\n  { type: 'order.created', payload: { order_id: 'ORD-502' } },\n  { id: 'evt-1008', type: 'Order Created!', payload: 'not an object' },\n];\nconst B = [\n  { id: 'evt-1001', type: 'order.created', payload: { order_id: 'ORD-501', total: 42.5, currency: 'EUR', email: 'anna@example.com' }, _simulate: 'ok' },\n  { id: 'evt-1003', type: 'invoice.sent', payload: { invoice_id: 'INV-77', order_id: 'ORD-999' }, _simulate: 'ok' },\n  { id: 'evt-1002', type: 'order.cancelled', payload: { order_id: 'ORD-501', amount: 42.5 }, _simulate: 'ok' },\n  { id: 'evt-1007', type: 'order.created', payload: { order_id: 'ORD-503', total: 15, currency: 'EUR', email: 'cara@example.com' }, _simulate: 'ok' },\n];\nconst events = batch === 'B' ? B : A;\nreturn events.map((e, i) => ({ json: { ...e, headers: hdr(e.id || 'x' + i) } }));"
+      }
+    },
+    {
+      "id": "whh-validate-and-dedupe",
+      "name": "Validate and dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Validates each event, redacts sensitive headers and decides: deliver, duplicate, conflict or invalid.\nconst S = $('Settings').first().json;\nconst state = new Map($('Load event state').all().map(i => i.json).filter(r => r.event_id).map(r => [r.event_id, r]));\nconst SENSITIVE = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)$/i;\nconst stable = (v) => Array.isArray(v) ? '[' + v.map(stable).join(',') + ']'\n  : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}'\n  : JSON.stringify(v);\nconst fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return h.toString(16).padStart(8, '0'); };\nconst seen = new Map();\nconst out = [];\nfor (const item of $input.all()) {\n  const raw = item.json || {};\n  const errs = [];\n  const id = typeof raw.id === 'string' && /^[A-Za-z0-9._:-]{1,100}$/.test(raw.id) ? raw.id : null;\n  if (!id) errs.push('missing or invalid id');\n  const type = typeof raw.type === 'string' && /^[a-z0-9_]+(\\.[a-z0-9_]+)+$/.test(raw.type) ? raw.type : null;\n  if (!type) errs.push('missing or invalid type (expected e.g. order.created)');\n  const payload = raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload) ? raw.payload : null;\n  if (!payload) errs.push('payload must be a JSON object');\n  const headers = raw.headers && typeof raw.headers === 'object' ? raw.headers : {};\n  const redacted = Object.keys(headers).filter(k => SENSITIVE.test(k));\n  const base = { event_id: id || '(missing id)', event_type: type || String(raw.type || ''), redacted_headers: redacted, attempts_before: 0 };\n  if (errs.length) { out.push({ json: { ...base, decision: 'invalid', reason: errs.join('; ') } }); continue; }\n  const identity = stable({ type, payload });  // the type is part of the identity: same id + other type = conflict\n  const hash = fnv(identity) + '-' + identity.length;\n  const ev = { ...base, payload, payload_hash: hash, simulate: S.demo_mode ? String(raw._simulate || 'ok') : '', first_seen: new Date().toISOString() };\n  if (seen.has(id)) {\n    out.push({ json: { ...ev, decision: seen.get(id) === hash ? 'duplicate' : 'conflict', reason: seen.get(id) === hash ? 'same event twice in this batch' : 'same id, different type or payload in this batch' } });\n    continue;\n  }\n  seen.set(id, hash);\n  const row = state.get(id);\n  if (!row) { out.push({ json: { ...ev, decision: 'deliver', reason: 'new event' } }); continue; }\n  if (row.payload_hash !== hash) { out.push({ json: { ...ev, decision: 'conflict', reason: `id already stored with a different type or payload (stored status: ${row.status})` } }); continue; }\n  if (row.status === 'delivered') { out.push({ json: { ...ev, decision: 'duplicate', reason: 'already delivered in an earlier run' } }); continue; }\n  out.push({ json: { ...ev, decision: 'already_recorded', reason: `already stored with status ${row.status}; use the replay action` } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "whh-select-events-to-replay",
+      "name": "Select events to replay",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2140,
+        290
+      ],
+      "parameters": {
+        "jsCode": "// Selects stored events to replay. Only failed_queue by default; never delivered or permanent errors.\nconst S = $('Settings').first().json;\nconst rows = new Map($('Load event state').all().map(i => i.json).filter(r => r.event_id).map(r => [r.event_id, r]));\nconst ids = Array.isArray(S.replay_ids) ? [...new Set(S.replay_ids.map(String))] : [];  // each id at most once\nconst picked = ids.length ? ids.map(id => rows.get(id) || { event_id: id, _missing: true })\n  : [...rows.values()].filter(r => r.status === 'failed_queue');\nconst out = picked.map(r => {\n  const base = { event_id: r.event_id, event_type: r.event_type || '', attempts_before: Number(r.attempts) || 0, redacted_headers: [] };\n  if (r._missing) return { json: { ...base, decision: 'replay_refused', reason: 'unknown event id' } };\n  if (r.status === 'delivered') return { json: { ...base, decision: 'replay_refused', reason: 'already delivered: replaying would process it twice' } };\n  if (r.status === 'dead_letter') return { json: { ...base, decision: 'replay_refused', reason: 'permanent error: fix the payload or the receiver first' } };\n  if (r.status === 'unknown_outcome' && !S.allow_unknown_outcome_replay)\n    return { json: { ...base, decision: 'replay_refused', reason: 'outcome unknown: only replay if the receiver dedupes on Idempotency-Key (set allow_unknown_outcome_replay)' } };\n  let payload = null;\n  try { payload = JSON.parse(r.payload_json); } catch (e) { return { json: { ...base, decision: 'replay_refused', reason: 'stored payload unreadable' } }; }\n  return { json: { ...base, payload, payload_hash: r.payload_hash, first_seen: r.first_seen, simulate: S.demo_mode ? (r.demo_simulate || 'ok') : '', decision: 'deliver', reason: `replay of ${r.status}` } };\n});\nreturn out.length ? out : [{ json: { event_id: '-', decision: 'nothing_to_replay', reason: 'no events in the failure queue', attempts_before: 0 } }];"
+      }
+    },
+    {
+      "id": "whh-deliver-with-retries",
+      "name": "Deliver with retries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2470,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Delivers each event with bounded retries: exponential backoff with full jitter, Retry-After respected up to a cap.\n// Retries only 408, 429, 5xx and errors before sending. Timeouts and unknown errors are \"unknown outcome\" and never retried automatically.\nconst S = $('Settings').first().json;\nconst helpers = this.helpers;\nconst maxAttempts = Math.max(1, Math.min(10, Number(S.max_attempts) || 4));\nconst baseDelay = Math.max(0, Number(S.base_delay_ms) || 250);\nconst maxDelay = Math.max(baseDelay, Number(S.max_delay_ms) || 2000);\nconst maxRetryAfter = Math.max(0, Number(S.max_retry_after_s) || 3) * 1000;\nconst ledger = new Map($('Load demo ledger').all().map(i => i.json).filter(r => r.processed_key).map(r => [r.processed_key, Number(r.count) || 0]));\nconst ledgerChanged = [];\nconst sleep = (ms) => new Promise(r => setTimeout(r, ms));\nconst retryAfterMs = (h) => {\n  const v = h && (h['retry-after'] ?? h['Retry-After']);\n  if (v === undefined || v === null || v === '') return null;\n  if (/^\\d+$/.test(String(v))) return Number(v) * 1000;\n  const t = Date.parse(v); return isNaN(t) ? null : Math.max(0, t - Date.now());\n};\n// Demo receiver: behaves like an API that dedupes on Idempotency-Key. Replace by setting demo_mode to false.\nfunction demoReceiver(ev, n) {\n  const commit = () => {\n    if (ledger.has(ev.event_id)) return { status: 200, body: { already_processed: true } };\n    ledger.set(ev.event_id, 1); ledgerChanged.push(ev.event_id); return { status: 200, body: { processed: true } };\n  };\n  switch (ev.simulate) {\n    case '429_then_ok': return n === 1 ? { status: 429, headers: { 'retry-after': '1' } } : commit();\n    case '503_then_ok': return n <= 2 ? { status: 503 } : commit();\n    case 'permanent_400': return { status: 400, body: { error: 'customer_id is required' } };\n    case 'down_until_replay': return n <= maxAttempts ? { status: 503 } : commit();\n    case 'timeout_after_commit': if (n === 1) { commit(); return { timeout: true }; } return commit();\n    case 'slow_retry_after': return { status: 429, headers: { 'retry-after': '120' } };\n    default: return commit();\n  }\n}\nasync function liveReceiver(ev) {\n  try {\n    const r = await helpers.httpRequest({\n      method: 'POST', url: S.target_url, body: ev.payload, json: true, returnFullResponse: true, ignoreHttpStatusErrors: true,\n      timeout: Number(S.request_timeout_ms) || 5000,\n      headers: { 'Idempotency-Key': ev.event_id, 'X-Event-Id': ev.event_id, 'X-Event-Type': ev.event_type },\n    });\n    return { status: r.statusCode, headers: r.headers || {} };\n  } catch (e) {\n    const code = String(e.code || (e.cause && e.cause.code) || '');\n    const msg = String(e.message || '');\n    // Only errors that happen before the request is sent are safe to retry. Everything else is treated as \"may have been processed\".\n    // Store only a safe error code, never the raw error text (it can contain URLs, tokens or payload data).\n    const safe = /^E[A-Z0-9_]{2,30}$/.test(code) ? code : (/timeout/i.test(msg) ? 'TIMEOUT' : 'UNKNOWN_ERROR');\n    if (/^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH)$/.test(safe)) return { network: true, error: safe };\n    return { timeout: true, error: safe };\n  }\n}\nif (!S.demo_mode && !/^https?:\\/\\//.test(String(S.target_url || ''))) throw new Error('Settings: set target_url (http/https) or turn demo_mode back on.');\nconst out = [];\nfor (const item of $input.all()) {\n  const ev = item.json;\n  if (ev.decision !== 'deliver') { out.push({ json: { ...ev, outcome: ev.decision, attempts: [], tries: 0 } }); continue; }\n  const attempts = [];\n  let outcome = 'failed_queue', lastCode = 0, lastError = '';\n  for (let a = 1; a <= maxAttempts; a++) {\n    const n = ev.attempts_before + a;\n    const r = S.demo_mode ? demoReceiver(ev, n) : await liveReceiver(ev);\n    const at = new Date().toISOString();\n    if (r.timeout) {\n      outcome = 'unknown_outcome'; lastCode = 0; lastError = `${r.error || 'timeout'}: the receiver may or may not have processed it`;\n      attempts.push({ attempt: n, code: 0, result: 'timeout', delay_ms: 0, at }); break;\n    }\n    const status = r.status || 0;\n    lastCode = status;\n    if (status >= 200 && status < 300) { outcome = 'delivered'; lastError = ''; attempts.push({ attempt: n, code: status, result: 'ok', delay_ms: 0, at }); break; }\n    const retryable = r.network || status === 408 || status === 429 || status >= 500;\n    if (!retryable) { outcome = 'dead_letter'; lastError = `permanent error ${status}: not retried`; attempts.push({ attempt: n, code: status, result: 'permanent', delay_ms: 0, at }); break; }\n    lastError = r.network ? `connection error ${r.error}` : `retryable ${status}`;\n    if (a === maxAttempts) { attempts.push({ attempt: n, code: status, result: 'gave_up', delay_ms: 0, at }); lastError = `gave up after ${a} attempts (${lastError})`; break; }\n    let delay = Math.round(Math.random() * Math.min(maxDelay, baseDelay * 2 ** (a - 1)));\n    const ra = retryAfterMs(r.headers);\n    if (ra !== null) {\n      if (ra > maxRetryAfter) { attempts.push({ attempt: n, code: status, result: 'retry_after_too_long', delay_ms: 0, at }); lastError = `Retry-After ${Math.round(ra / 1000)}s is above max_retry_after_s`; break; }\n      delay = Math.max(delay, ra);\n    }\n    attempts.push({ attempt: n, code: status, result: 'retry', delay_ms: delay, at });\n    await sleep(delay);\n  }\n  out.push({ json: { ...ev, outcome, last_code: lastCode, last_error: lastError, attempts, tries: attempts.length } });\n}\nreturn out.map(o => ({ json: { ...o.json, _ledger_changed: ledgerChanged } }));"
+      }
+    },
+    {
+      "id": "whh-prepare-status-rows",
+      "name": "Prepare status rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2700,
+        -100
+      ],
+      "parameters": {
+        "jsCode": "// One status row per delivered or failed event. Duplicates, conflicts and invalid events never overwrite stored rows.\nconst keep = ['delivered', 'failed_queue', 'dead_letter', 'unknown_outcome'];\nconst now = new Date().toISOString();\nreturn $('Deliver with retries').all().map(i => i.json).filter(e => keep.includes(e.outcome)).map(e => ({ json: {\n  event_id: e.event_id, event_type: e.event_type, payload_hash: e.payload_hash, status: e.outcome,\n  attempts: (Number(e.attempts_before) || 0) + (Number(e.tries) || 0), last_code: Number(e.last_code) || 0,\n  last_error: e.last_error || '', first_seen: e.first_seen || now, updated_at: now,\n  payload_json: JSON.stringify(e.payload ?? null), demo_simulate: e.simulate || '',\n} }));"
+      }
+    },
+    {
+      "id": "whh-save-event-status",
+      "name": "Save event status",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2920,
+        -100
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_' + ($('Settings').first().json.demo_mode ? 'demo' : 'live') + '_' + $('Settings').first().json.table_prefix + '_events' }}"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "event_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.event_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_id": "={{ $json.event_id }}",
+            "event_type": "={{ $json.event_type }}",
+            "payload_hash": "={{ $json.payload_hash }}",
+            "status": "={{ $json.status }}",
+            "attempts": "={{ $json.attempts }}",
+            "last_code": "={{ $json.last_code }}",
+            "last_error": "={{ $json.last_error }}",
+            "first_seen": "={{ $json.first_seen }}",
+            "updated_at": "={{ $json.updated_at }}",
+            "payload_json": "={{ $json.payload_json }}",
+            "demo_simulate": "={{ $json.demo_simulate }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "whh-prepare-audit-rows",
+      "name": "Prepare audit rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2700,
+        60
+      ],
+      "parameters": {
+        "jsCode": "// Audit log: one row per delivery attempt, plus one row for each skipped, refused or invalid event. No headers are stored.\nconst S = $('Settings').first().json;\nconst runId = String($execution.id);\nconst now = new Date().toISOString();\nconst rows = [];\nfor (const e of $('Deliver with retries').all().map(i => i.json)) {\n  if (e.attempts && e.attempts.length) {\n    for (const a of e.attempts) rows.push({ event_id: e.event_id, run_id: runId, action: S.action, attempt: a.attempt, code: a.code, outcome: a.result, delay_ms: a.delay_ms, note: a.result === 'ok' ? e.outcome : a.result === 'retry' ? `retryable ${a.code || 'connection error'}, waiting ${a.delay_ms} ms` : (e.last_error || ''), at: a.at });\n  } else if (e.decision !== 'nothing_to_replay') {\n    const red = e.redacted_headers && e.redacted_headers.length ? ` (redacted headers: ${e.redacted_headers.join(', ')})` : '';\n    rows.push({ event_id: e.event_id, run_id: runId, action: S.action, attempt: 0, code: 0, outcome: e.outcome, delay_ms: 0, note: (e.reason || '') + red, at: now });\n  }\n}\nreturn rows.map(json => ({ json }));"
+      }
+    },
+    {
+      "id": "whh-save-audit-log",
+      "name": "Save audit log",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2920,
+        60
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_' + ($('Settings').first().json.demo_mode ? 'demo' : 'live') + '_' + $('Settings').first().json.table_prefix + '_audit' }}"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "event_id": "={{ $json.event_id }}",
+            "run_id": "={{ $json.run_id }}",
+            "action": "={{ $json.action }}",
+            "attempt": "={{ $json.attempt }}",
+            "code": "={{ $json.code }}",
+            "outcome": "={{ $json.outcome }}",
+            "delay_ms": "={{ $json.delay_ms }}",
+            "note": "={{ $json.note }}",
+            "at": "={{ $json.at }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "whh-prepare-demo-ledger-rows",
+      "name": "Prepare demo ledger rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2700,
+        220
+      ],
+      "parameters": {
+        "jsCode": "// Demo only: what the simulated receiver has processed, so a replay can prove nothing is processed twice.\nconst first = $('Deliver with retries').first();\nconst changed = first ? (first.json._ledger_changed || []) : [];\nconst now = new Date().toISOString();\nreturn [...new Set(changed)].map(k => ({ json: { processed_key: k, processed_at: now, count: 1 } }));"
+      }
+    },
+    {
+      "id": "whh-save-demo-ledger",
+      "name": "Save demo ledger",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2920,
+        220
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_demo_' + $('Settings').first().json.table_prefix + '_ledger' }}"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "processed_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.processed_key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "processed_key": "={{ $json.processed_key }}",
+            "processed_at": "={{ $json.processed_at }}",
+            "count": "={{ $json.count }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "whh-run-report",
+      "name": "Run report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2700,
+        380
+      ],
+      "parameters": {
+        "jsCode": "// Run report: counts per outcome, the reason for every event and what is left in the failure queue.\nconst S = $('Settings').first().json;\nconst res = $('Deliver with retries').all().map(i => i.json);\nconst before = new Map($('Load event state').all().map(i => i.json).filter(r => r.event_id).map(r => [r.event_id, r.status]));\nfor (const e of res) if (['delivered', 'failed_queue', 'dead_letter', 'unknown_outcome'].includes(e.outcome)) before.set(e.event_id, e.outcome);\nconst counts = {};\nfor (const e of res) counts[e.outcome] = (counts[e.outcome] || 0) + 1;\nconst queue = [...before.entries()].filter(([, s]) => s !== 'delivered').map(([id, s]) => `${id}: ${s}`);\nreturn [{ json: {\n  run_id: String($execution.id), action: S.action, mode: S.demo_mode ? 'demo (built-in receiver, nothing leaves n8n)' : 'live: ' + S.target_url,\n  counts,\n  retries: res.reduce((n, e) => n + (e.attempts || []).filter(a => a.result === 'retry').length, 0),\n  events: res.map(e => `${e.event_id} | ${e.outcome} | tries ${e.tries || 0}${e.last_code ? ' | last ' + e.last_code : ''} | ${e.last_error || e.reason || ''}`),\n  needs_attention: queue,\n  next_step: queue.some(q => q.endsWith('failed_queue')) ? 'Set action to \"replay\" and run again to retry the failure queue.' : 'Nothing waiting for a replay.',\n} }];"
+      }
+    },
+    {
+      "id": "whh-load-audit-log",
+      "name": "Load audit log",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        580
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_' + ($('Settings').first().json.demo_mode ? 'demo' : 'live') + '_' + $('Settings').first().json.table_prefix + '_audit' }}"
+        },
+        "returnAll": true
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "whh-status-report",
+      "name": "Status report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        580
+      ],
+      "parameters": {
+        "jsCode": "// Status: what is stored right now, grouped by status, plus the latest audit rows. Reads only; changes nothing.\nconst rows = $('Load event state').all().map(i => i.json).filter(r => r.event_id);\nconst by = {};\nfor (const r of rows) (by[r.status] = by[r.status] || []).push(`${r.event_id} (${r.attempts} tries, last ${r.last_code || '-'})`);\nconst ledger = $('Load demo ledger').all().map(i => i.json).filter(r => r.processed_key);\nconst audit = $input.all().map(i => i.json).filter(r => r.event_id).sort((a, b) => String(a.at).localeCompare(String(b.at)));\nreturn [{ json: {\n  stored_events: rows.length, by_status: by,\n  demo_receiver_processed: ledger.map(r => `${r.processed_key} x${r.count}`),\n  audit_rows: audit.length,\n  latest_audit: audit.slice(-30).map(r => `${r.at} | run ${r.run_id} ${r.action} | ${r.event_id} | attempt ${r.attempt} | ${r.code || '-'} | ${r.outcome}${r.delay_ms ? ' | wait ' + r.delay_ms + 'ms' : ''} | ${r.note}`),\n} }];"
+      }
+    },
+    {
+      "id": "whh-clear-events",
+      "name": "Clear events",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        740
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "clear",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_demo_' + $('Settings').first().json.table_prefix + '_events' }}"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "whh-clear-audit",
+      "name": "Clear audit",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2220,
+        740
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "clear",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_demo_' + $('Settings').first().json.table_prefix + '_audit' }}"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "whh-clear-demo-ledger",
+      "name": "Clear demo ledger",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2440,
+        740
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "clear",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ 'whh_demo_' + $('Settings').first().json.table_prefix + '_ledger' }}"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "whh-reset-done",
+      "name": "Reset done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2660,
+        740
+      ],
+      "parameters": {
+        "jsCode": "// Confirms the demo tables were cleared. Live tables have their own names and are never touched.\nconst p = $('Settings').first().json.table_prefix;\nreturn [{ json: { reset: true, note: `Demo tables whh_demo_${p}_events, whh_demo_${p}_audit and whh_demo_${p}_ledger are empty. Clear confirm_reset and set action back to \"ingest\".` } }];"
+      }
+    },
+    {
+      "id": "whh-unknown-action",
+      "name": "Unknown action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        920
+      ],
+      "parameters": {
+        "jsCode": "const a = $('Settings').first().json.action;\nthrow new Error(`Unknown action \"${a}\". Use ingest, replay, status or reset_demo.`);"
+      }
+    },
+    {
+      "id": "whh-overview",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -640,
+        0
+      ],
+      "parameters": {
+        "content": "## Reliable webhook hub: retry, recover and replay failed events\n\n### How it works\nWebhooks fail in boring ways: rate limits, short outages, timeouts and resends. This workflow validates incoming events and delivers each one to a receiver with bounded retries (exponential backoff with jitter, Retry-After respected up to a cap). Every event gets a stored status in n8n Data Tables: delivered, failed_queue, dead_letter (permanent 4xx) or unknown_outcome (timeout or unknown error). Duplicates are skipped, a reused id with a different type or payload is flagged as a conflict, and every attempt goes to an audit log. Failed events can be replayed; events stored as delivered are not replayed.\n\n### Setup\n1. No credentials or accounts needed. Click **Execute**: a built-in demo receiver answers with 200, 429, 503, 400 and a timeout.\n2. In **Settings**, set `action` to `replay` or `status` and run again (`reset_demo` needs `confirm_reset` = RESET-DEMO). Set `demo_batch` to `B` to simulate a later resend.\n\n### Customization\n- Replace **Incoming events (fictional)** with your trigger, mapped to `id`, `type`, `payload` and `headers`.\n- Set `demo_mode` to false and `target_url` to your receiver. Each request carries an `Idempotency-Key`.\n\n**Limits:** status is saved after each batch and Data Tables have no locking, so a crash mid-run or two runs at once can resend an event. In live mode your receiver must dedupe on Idempotency-Key. Timeouts are never retried automatically. Built for small volumes. Tested on self-hosted n8n 2.50.20.",
+        "width": 580,
+        "height": 620,
+        "color": 1
+      }
+    },
+    {
+      "id": "whh-note-settings",
+      "name": "Note settings",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        140
+      ],
+      "parameters": {
+        "content": "## Settings and storage\nSettings holds every option; Check settings validates them before anything is stored. Data Tables are created on the first run: demo and live data use separate names.",
+        "width": 1260,
+        "height": 400,
+        "color": 7
+      }
+    },
+    {
+      "id": "whh-note-route",
+      "name": "Note route",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1480,
+        140
+      ],
+      "parameters": {
+        "content": "## Route\nPick action reads `action` in Settings: ingest new events, replay the failure queue, show status, or reset the demo tables.",
+        "width": 400,
+        "height": 320,
+        "color": 7
+      }
+    },
+    {
+      "id": "whh-note-ingest",
+      "name": "Note ingest",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        -200
+      ],
+      "parameters": {
+        "content": "## Ingest\nFictional events with a fake Authorization header. Validation rejects bad ids, types and payloads, redacts sensitive headers and separates new events from duplicates and conflicts.",
+        "width": 420,
+        "height": 340,
+        "color": 7
+      }
+    },
+    {
+      "id": "whh-note-replay",
+      "name": "Note replay",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        160
+      ],
+      "parameters": {
+        "content": "## Replay\nReplays failed_queue events, or only the IDs in `replay_ids`. Delivered events and permanent errors are refused. Unknown outcomes need `allow_unknown_outcome_replay`.",
+        "width": 420,
+        "height": 300,
+        "color": 7
+      }
+    },
+    {
+      "id": "whh-note-deliver",
+      "name": "Note deliver",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        -200
+      ],
+      "parameters": {
+        "content": "## Deliver with retries\nRetries 408, 429, 5xx and connection errors only, with backoff, jitter and Retry-After up to a cap. A 4xx goes to dead_letter, a timeout to unknown_outcome.",
+        "width": 240,
+        "height": 660,
+        "color": 7
+      }
+    },
+    {
+      "id": "whh-note-save",
+      "name": "Note save",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        -300
+      ],
+      "parameters": {
+        "content": "## Save and report\nOne status row per event, one audit row per attempt and the demo ledger, then a run report with counts, reasons and what still needs attention.",
+        "width": 440,
+        "height": 820,
+        "color": 7
+      }
+    },
+    {
+      "id": "whh-note-status",
+      "name": "Note status",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1940,
+        480
+      ],
+      "parameters": {
+        "content": "## Status and reset\n`status` shows stored events and the latest audit rows without changing anything. `reset_demo` empties the demo tables only, and only with `confirm_reset` set to RESET-DEMO.",
+        "width": 840,
+        "height": 340,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Run demo": {
+      "main": [
+        [
+          {
+            "node": "Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Settings": {
+      "main": [
+        [
+          {
+            "node": "Check settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check settings": {
+      "main": [
+        [
+          {
+            "node": "Ensure events table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ensure events table": {
+      "main": [
+        [
+          {
+            "node": "Ensure audit table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ensure audit table": {
+      "main": [
+        [
+          {
+            "node": "Ensure demo ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ensure demo ledger": {
+      "main": [
+        [
+          {
+            "node": "Load event state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load event state": {
+      "main": [
+        [
+          {
+            "node": "Load demo ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load demo ledger": {
+      "main": [
+        [
+          {
+            "node": "Pick action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick action": {
+      "main": [
+        [
+          {
+            "node": "Route by action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by action": {
+      "main": [
+        [
+          {
+            "node": "Incoming events (fictional)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Select events to replay",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load audit log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Clear events",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unknown action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Incoming events (fictional)": {
+      "main": [
+        [
+          {
+            "node": "Validate and dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and dedupe": {
+      "main": [
+        [
+          {
+            "node": "Deliver with retries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select events to replay": {
+      "main": [
+        [
+          {
+            "node": "Deliver with retries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver with retries": {
+      "main": [
+        [
+          {
+            "node": "Prepare status rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare audit rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare demo ledger rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Run report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare status rows": {
+      "main": [
+        [
+          {
+            "node": "Save event status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare audit rows": {
+      "main": [
+        [
+          {
+            "node": "Save audit log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare demo ledger rows": {
+      "main": [
+        [
+          {
+            "node": "Save demo ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load audit log": {
+      "main": [
+        [
+          {
+            "node": "Status report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear events": {
+      "main": [
+        [
+          {
+            "node": "Clear audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear audit": {
+      "main": [
+        [
+          {
+            "node": "Clear demo ledger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear demo ledger": {
+      "main": [
+        [
+          {
+            "node": "Reset done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}
