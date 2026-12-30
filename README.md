@@ -28,7 +28,7 @@ flowchart LR
 
 ## Screenshots
 
-Real runs in self-hosted n8n 2.50.20, demo mode, fictional data (28 Dec 2026, v1.0.1; v1.0.2 shows the same results).
+Real runs in self-hosted n8n 2.50.20, demo mode, fictional data (30 Dec 2026, v1.0.2).
 
 - `docs/hub-canvas.png`: the workflow with its notes.
 - `docs/hub-report-ingest.png`: run report after the first batch: delivered after 429/503 retries, a 400 sent to dead_letter, retries used up, a timeout, a duplicate and two invalid events.
